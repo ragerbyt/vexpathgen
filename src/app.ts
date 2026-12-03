@@ -48,7 +48,6 @@ type ExportedPathFile = {
 
 type DirectoryHandleLike = {
   getFileHandle(name: string, options?: { create?: boolean }): Promise<FileSystemFileHandle>;
-  removeEntry(name: string): Promise<void>;
   values(): AsyncIterable<{ kind: string; name: string; getFile?: () => Promise<File> }>;
 };
 
@@ -197,26 +196,17 @@ function buildCppContent(namespaceName: string, pathName: string, routeHeaderNam
 }
 
 async function writeTextFile(directoryHandle: DirectoryHandleLike, fileName: string, contents: string) {
+  for await (const entry of directoryHandle.values()) {
+    if (entry.kind !== "file" || entry.name !== fileName) continue;
+    if (!entry.getFile) throw new Error(`Unable to read existing export file: ${fileName}`);
+    if (await (await entry.getFile()).text() === contents) return;
+    break;
+  }
+
   const fileHandle = await directoryHandle.getFileHandle(fileName, { create: true });
   const writable = await fileHandle.createWritable();
   await writable.write(contents);
   await writable.close();
-}
-
-async function removePreviousExportFiles(directoryHandle: DirectoryHandleLike): Promise<void> {
-  const filesToRemove: string[] = [];
-
-  for await (const entry of directoryHandle.values()) {
-    if (entry.kind !== "file") continue;
-    const lowerName = entry.name.toLowerCase();
-    if (lowerName.endsWith(".cpp") || lowerName.endsWith(".json")) {
-      filesToRemove.push(entry.name);
-    }
-  }
-
-  for (const fileName of filesToRemove) {
-    await directoryHandle.removeEntry(fileName);
-  }
 }
 
 function validateNumber(value: unknown): value is number {
@@ -399,7 +389,6 @@ async function exportPathFolder(): Promise<void> {
     }
 
     await recomputeAllPaths();
-    await removePreviousExportFiles(directoryHandle);
 
     const exportablePaths = paths.filter((path) => path.controlpoints.length > 0);
     const baseNames = buildUniqueBaseNames(exportablePaths);
